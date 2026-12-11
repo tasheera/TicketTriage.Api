@@ -29,6 +29,7 @@ namespace TicketTriage.Api
             [FromQuery] string? status,
             [FromQuery] string? category,
             [FromQuery] string? priority,
+            [FromQuery] string? q = null,
             [FromQuery] int page = 1,
             [FromQuery] int pageSize= 20
         )
@@ -37,9 +38,20 @@ namespace TicketTriage.Api
             page = Math.Max(1,page);
             pageSize = Math.Clamp(pageSize,1,100);
 
-            
-            IQueryable<Ticket> tickets = _context.Tickets;
+            var search = q?.Trim();
 
+            if (search?.Length > 200)
+            {
+                return Problem(
+                    statusCode: 400,
+                    title: "Search query too long",
+                    detail: "Search text must be 200 characters or fewer."
+                );
+            }
+
+
+            IQueryable<Ticket> tickets = _context.Tickets.AsNoTracking();
+            
             //status filter
             if (!string.IsNullOrEmpty(status))
             {
@@ -68,15 +80,42 @@ namespace TicketTriage.Api
 
 
             //sorting
-            var orderedTickets = tickets.OrderByDescending(t=> t.CreatedAt);
+            IOrderedQueryable<Ticket> orderedTickets;
 
-            var totalCount = await orderedTickets.CountAsync();
-            var totalPages = (int)Math.Ceiling(totalCount / (double) pageSize);
+            if (!string.IsNullOrEmpty(search))
+            {
+                tickets = tickets.Where(t =>
+                    t.SearchVector.Matches(
+                        EF.Functions.WebSearchToTsQuery("english", search)
+                    )
+                );
+
+                orderedTickets = tickets
+                    .OrderByDescending(t =>
+                        t.SearchVector.RankCoverDensity(
+                            EF.Functions.WebSearchToTsQuery("english", search)
+                        )
+                    )
+                    .ThenByDescending(t => t.CreatedAt)
+                    .ThenByDescending(t => t.Id);
+            }
+            else
+            {
+                orderedTickets = tickets
+                    .OrderByDescending(t => t.CreatedAt)
+                    .ThenByDescending(t => t.Id);
+            }
+
+            var totalCount = await tickets.CountAsync();
+
+            var totalPages = (int)Math.Ceiling(
+                totalCount / (double)pageSize
+            );
 
             var items = await orderedTickets
-            .Skip((page-1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync();
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToListAsync();
 
             var response = new PagedResponse<TicketResponse>
             {
