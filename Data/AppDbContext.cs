@@ -11,6 +11,38 @@ public class AppDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
 
+        // Record the extension so migrations can set up new databases
+        modelBuilder.HasPostgresExtension("pg_trgm");
+
+        var ticket = modelBuilder.Entity<Ticket>();
+
+        // Subject matches receive more weight than description matches
+        ticket.Property(t => t.SearchVector)
+            .HasComputedColumnSql(
+                """
+        setweight(
+            to_tsvector('english', coalesce("Subject", '')), 'A'
+        ) ||
+        setweight(
+            to_tsvector('english', coalesce("Description", '')), 'B'
+        )
+        """,
+                stored: true);
+
+        // Full-text search index
+        ticket.HasIndex(t => t.SearchVector)
+            .HasMethod("gin");
+
+        // Typo-tolerant search indexes.
+        ticket.HasIndex(t => t.Subject)
+            .HasMethod("gin")
+            .HasOperators("gin_trgm_ops");
+
+        ticket.HasIndex(t => t.Description)
+            .HasMethod("gin")
+            .HasOperators("gin_trgm_ops");
+            
+
         modelBuilder.Entity<Ticket>()
         .Property(t => t.Status)
         .HasConversion<string>();
