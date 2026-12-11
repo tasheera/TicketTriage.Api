@@ -80,33 +80,82 @@ namespace TicketTriage.Api
 
 
             //sorting
+            // Preserve status/category/priority filters before adding search
+            var filteredTickets = tickets;
+
+            var searchMode = "none";
+            int totalCount;
             IOrderedQueryable<Ticket> orderedTickets;
 
             if (!string.IsNullOrEmpty(search))
             {
-                tickets = tickets.Where(t =>
+                tickets = filteredTickets.Where(t =>
                     t.SearchVector.Matches(
                         EF.Functions.WebSearchToTsQuery("english", search)
                     )
                 );
 
-                orderedTickets = tickets
-                    .OrderByDescending(t =>
-                        t.SearchVector.RankCoverDensity(
-                            EF.Functions.WebSearchToTsQuery("english", search)
+                searchMode = "keyword";
+                totalCount = await tickets.CountAsync();
+
+                var terms = search.Split(
+                    (char[]?)null,
+                    StringSplitOptions.RemoveEmptyEntries
+                );
+
+                // Limit fallback to plain words with a meaningful length
+                // Preserve special searches such as quoted phrases and OR
+                var canUseFuzzy =
+                    terms.Any(term => term.Length >= 4) &&
+                    terms.All(term => term.All(char.IsLetter)) &&
+                    !terms.Any(term =>
+                        term.Equals("OR", StringComparison.OrdinalIgnoreCase)
+                    );
+
+                if (totalCount == 0 && canUseFuzzy)
+                {
+                    tickets = filteredTickets.Where(t =>
+                        EF.Functions.TrigramsAreWordSimilar(search, t.Subject) ||
+                        EF.Functions.TrigramsAreWordSimilar(search, t.Description)
+                    );
+
+                    searchMode = "approximate";
+                    totalCount = await tickets.CountAsync();
+
+                    orderedTickets = tickets
+                        .OrderByDescending(t =>
+                            Math.Max(
+                                EF.Functions.TrigramsWordSimilarity(
+                                    search, t.Subject
+                                ),
+                                EF.Functions.TrigramsWordSimilarity(
+                                    search, t.Description
+                                )
+                            )
                         )
-                    )
-                    .ThenByDescending(t => t.CreatedAt)
-                    .ThenByDescending(t => t.Id);
+                        .ThenByDescending(t => t.CreatedAt)
+                        .ThenByDescending(t => t.Id);
+                }
+                else
+                {
+                    orderedTickets = tickets
+                        .OrderByDescending(t =>
+                            t.SearchVector.RankCoverDensity(
+                                EF.Functions.WebSearchToTsQuery("english", search)
+                            )
+                        )
+                        .ThenByDescending(t => t.CreatedAt)
+                        .ThenByDescending(t => t.Id);
+                }
             }
             else
             {
+                totalCount = await tickets.CountAsync();
+
                 orderedTickets = tickets
                     .OrderByDescending(t => t.CreatedAt)
                     .ThenByDescending(t => t.Id);
             }
-
-            var totalCount = await tickets.CountAsync();
 
             var totalPages = (int)Math.Ceiling(
                 totalCount / (double)pageSize
@@ -119,6 +168,8 @@ namespace TicketTriage.Api
 
             var response = new PagedResponse<TicketResponse>
             {
+                SearchMode = searchMode,
+
                 Items = items.Select(t => t.ToResponse()).ToList(),
                 Page = page,
                 PageSize = pageSize,
