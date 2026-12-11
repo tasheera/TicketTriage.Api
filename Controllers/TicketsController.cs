@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -87,7 +88,24 @@ namespace TicketTriage.Api
             int totalCount;
             IOrderedQueryable<Ticket> orderedTickets;
 
-            if (!string.IsNullOrEmpty(search))
+            if (search?.StartsWith('#') == true)
+            {
+                if (!int.TryParse(search.AsSpan(1), NumberStyles.None,
+                        CultureInfo.InvariantCulture, out var ticketId) || ticketId <= 0)
+                {
+                    return Problem(
+                        statusCode: 400,
+                        title: "Invalid ticket ID search",
+                        detail: "Use a positive ticket ID, for example #123."
+                    );
+                }
+
+                tickets = filteredTickets.Where(t => t.Id == ticketId);
+                searchMode = "id";
+                totalCount = await tickets.CountAsync();
+                orderedTickets = tickets.OrderByDescending(t => t.Id);
+            }
+            else if (!string.IsNullOrEmpty(search))
             {
                 tickets = filteredTickets.Where(t =>
                     t.SearchVector.Matches(
@@ -161,10 +179,15 @@ namespace TicketTriage.Api
                 totalCount / (double)pageSize
             );
 
-            var items = await orderedTickets
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
+            // Compute in 64 bits so large page numbers cannot overflow
+            var offset = ((long)page - 1) * pageSize;
+            // An in-range offset is smaller than the int totalCount, so it fits Skip
+            var items = offset >= totalCount
+                ? new List<Ticket>()
+                : await orderedTickets
+                    .Skip((int)offset)
+                    .Take(pageSize)
+                    .ToListAsync();
 
             var response = new PagedResponse<TicketResponse>
             {
