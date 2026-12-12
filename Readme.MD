@@ -14,7 +14,7 @@ An AI-powered support ticket triage system. Customers submit tickets through a p
 3. Groq classifies each ticket by category, priority, sentiment, and a one-line reasoning explanation.
 4. The customer receives an email confirmation with their ticket ID and submitted details.
 Status update emails are sent when an agent marks a ticket as In Progress or Resolved.
-5. The ticket appears in the agent dashboard, sorted by priority with AI classification visible.
+5. Agents review AI-classified tickets in the dashboard, with text or ticket-ID search and filters.
 6. AI failures do not prevent ticket creation — the system saves the ticket and marks it for manual review.
 
 ---
@@ -44,7 +44,7 @@ Status update emails are sent when an agent marks a ticket as In Progress or Res
 |---|---|---|---|
 | `GET` | `/health` | Public | Health check |
 | `POST` | `/api/tickets` | Public | Submit a ticket, triggers AI classification |
-| `GET` | `/api/tickets` | Agent | Paginated ticket list with optional status, priority, and category filters |
+| `GET` | `/api/tickets` | Agent | Paginated ticket list with search (`q`) and optional status, priority, and category filters |
 | `GET` | `/api/tickets/{id}` | Agent | Get a single ticket |
 | `PATCH` | `/api/tickets/{id}/status` | Agent | Update ticket status |
 | `POST` | `/api/auth/login` | Public | Agent login, returns a JWT  |
@@ -62,6 +62,7 @@ Classification was tested against edge cases including sarcasm, ambiguous catego
 ## Architecture decisions
 
 - **Reliable ticket creation** — tickets are persisted before AI classification, so a submission is not lost if the AI service fails.
+- **Indexed ticket search** — PostgreSQL full-text search provides relevance-ranked results, with GIN indexes and a `pg_trgm` fallback for misspelled queries.
 - **Security & Cost Control** — JWT authentication uses httpOnly cookies, and the public submission endpoint is rate-limited (5 req/min) to prevent API abuse and Groq cost exhaustion.
 - **Prompt injection guard** — customer input is wrapped in explicit XML delimiters in the system prompt, forcing the LLM to treat the subject and description strictly as plain data.
 - **Email reliability** — email failures are isolated from ticket creation; an SMTP error is logged as a warning and never causes the submission to fail.
